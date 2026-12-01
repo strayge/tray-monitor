@@ -142,7 +142,13 @@ namespace TrayIconLibrary
                     // changing tooltip only while valid icon handler
                     if (tooltip != null)
                     {
-                        notifyIcon.Text = tooltip;
+                        // .NET Framework NotifyIcon limits text to 63 UTF-16 code units.
+                        int length = Math.Min(tooltip.Length, 63);
+                        if (length < tooltip.Length && char.IsHighSurrogate(tooltip[length - 1]) && char.IsLowSurrogate(tooltip[length]))
+                        {
+                            length--;
+                        }
+                        notifyIcon.Text = tooltip.Substring(0, length);
                     }
                 }
             }
