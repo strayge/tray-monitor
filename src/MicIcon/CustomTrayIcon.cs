@@ -16,11 +16,11 @@ namespace MicIcon
         List<PerformanceCounter> counters = new List<PerformanceCounter>();
         private readonly object captureLock = new object();
         WaveInEvent waveIn;
-        float value = 0;
-        bool sampleAvailable;
+        float peak = -1;
         bool captureStopped;
-        bool captureStopping;
-        Exception captureError;
+        bool stopRequested;
+        Exception stopError;
+        Exception cleanupFailure;
         bool checkDevice = true;
         string deviceId = "";
         string deviceName = "";
@@ -58,7 +58,7 @@ namespace MicIcon
                 }
                 else
                 {
-                    StopCapture();
+                    RequestStop();
                 }
                 return;
             }
@@ -91,11 +91,7 @@ namespace MicIcon
             catch (Exception error)
             {
                 // A failed native open/start has not launched the recording worker.
-                lock (captureLock)
-                {
-                    captureStopped = true;
-                    captureError = error;
-                }
+                ReleaseCapture(error);
                 throw;
             }
             deviceId = nextId;
@@ -105,18 +101,17 @@ namespace MicIcon
 
         private void CaptureDataAvailable(object sender, WaveInEventArgs args)
         {
-            float peak = 0;
+            float bufferPeak = 0;
             for (int index = 0; index + 1 < args.BytesRecorded; index += 2)
             {
                 short sample = (short)((args.Buffer[index + 1] << 8) | args.Buffer[index]);
-                peak = Math.Max(peak, Math.Abs(sample / 32768f));
+                bufferPeak = Math.Max(bufferPeak, Math.Abs(sample / 32768f));
             }
             lock (captureLock)
             {
-                if (ReferenceEquals(sender, waveIn) && !captureStopping && !captureStopped && captureError == null && args.BytesRecorded >= 2)
+                if (ReferenceEquals(sender, waveIn) && !stopRequested && !captureStopped && args.BytesRecorded >= 2)
                 {
-                    value = Math.Max(value, peak);
-                    sampleAvailable = true;
+                    peak = Math.Max(peak, bufferPeak);
                 }
             }
         }
@@ -127,41 +122,20 @@ namespace MicIcon
             {
                 if (!ReferenceEquals(sender, waveIn)) return;
                 captureStopped = true;
-                if (!captureStopping)
-                {
-                    captureError = args.Exception ?? new InvalidOperationException("Microphone recording stopped.");
-                }
-                else if (captureError == null)
-                {
-                    captureError = args.Exception;
-                }
+                stopError = args.Exception ?? (stopRequested ? null : new InvalidOperationException("Microphone recording stopped."));
             }
         }
 
-        private void StopCapture()
+        private void RequestStop()
         {
             lock (captureLock)
             {
-                if (waveIn == null || captureStopped) return;
-                captureStopping = true;
-                sampleAvailable = false;
-                value = 0;
-            }
-            try
-            {
-                waveIn.StopRecording();
-            }
-            catch (Exception error) when (IsCounterError(error) || error is NAudio.MmException)
-            {
-                lock (captureLock)
-                {
-                    captureError = error;
-                    captureStopping = false;
-                }
+                stopRequested = true;
+                peak = -1;
             }
         }
 
-        private void ReleaseCapture()
+        private void ReleaseCapture(Exception startError = null)
         {
             var capture = waveIn;
             if (capture != null)
@@ -174,30 +148,39 @@ namespace MicIcon
                 }
                 catch (Exception error) when (IsCounterError(error) || error is NAudio.MmException || error is NullReferenceException)
                 {
-                    // NAudio can leave null buffer entries after a failed native preparation.
-                    // Retain ownership until cleanup succeeds, rather than opening another device.
-                    throw new InvalidOperationException("Capture cleanup failed; restart MicIcon.", error);
+                    // NAudio can leave permanently broken buffers after a failed native preparation.
+                    // Keep the session owned, but do not retry disposal or open another device.
+                    const string message = "Capture cleanup failed; restart MicIcon.";
+                    cleanupFailure = startError == null
+                        ? (Exception)new InvalidOperationException(message, error)
+                        : new AggregateException(message, startError, error);
+                    throw cleanupFailure;
                 }
             }
             lock (captureLock)
             {
                 waveIn = null;
-                captureStopped = captureStopping = sampleAvailable = false;
-                captureError = null;
-                value = 0;
+                captureStopped = stopRequested = false;
+                stopError = null;
+                peak = -1;
             }
         }
 
         private bool TryGetMicrophoneLevel(out float level)
         {
             level = 0;
+            if (cleanupFailure != null)
+            {
+                ShowCaptureUnavailable(cleanupFailure);
+                return false;
+            }
             try
             {
                 Exception error;
                 bool stopped;
                 lock (captureLock)
                 {
-                    error = captureError;
+                    error = stopError;
                     stopped = captureStopped;
                 }
                 if (stopped)
@@ -210,48 +193,36 @@ namespace MicIcon
                         return false;
                     }
                 }
-                else if (error != null)
-                {
-                    StopCapture();
-                    ShowCaptureUnavailable(error);
-                    return false;
-                }
-                if (captureStopping)
-                {
-                    StopCapture();
-                    lock (captureLock) error = captureError;
-                    ShowCaptureUnavailable(error);
-                    return false;
-                }
-                if (waveIn == null || checkDevice)
+                if (waveIn == null || (!stopRequested && checkDevice))
                 {
                     UpdateDeviceList();
                 }
+                if (stopRequested)
+                {
+                    waveIn.StopRecording();
+                    ShowCaptureUnavailable(null);
+                    return false;
+                }
                 lock (captureLock)
                 {
-                    error = captureError;
-                    if (!captureStopped && !captureStopping && error == null && sampleAvailable)
+                    error = stopError;
+                    if (!captureStopped && peak >= 0)
                     {
-                        level = value;
-                        value = 0;
-                        sampleAvailable = false;
+                        level = peak;
+                        peak = -1;
                         return true;
                     }
                     // The refresh timer can run faster than audio buffers arrive.
-                    if (!captureStopped && !captureStopping && error == null && measurementsPercents.Count > 0)
+                    if (!captureStopped && measurementsPercents.Count > 0)
                     {
                         return false;
                     }
                 }
                 ShowCaptureUnavailable(error);
             }
-            catch (Exception error) when (IsCounterError(error) || error is NAudio.MmException)
+            catch (Exception error) when (error == cleanupFailure || IsCounterError(error) || error is NAudio.MmException)
             {
-                lock (captureLock)
-                {
-                    if (waveIn != null) captureError = error;
-                }
-                StopCapture();
+                if (waveIn != null && cleanupFailure == null) RequestStop();
                 ShowCaptureUnavailable(error);
             }
             return false;
@@ -276,8 +247,8 @@ namespace MicIcon
 
         public override void UpdateIconTick(object sender = null, EventArgs e = null)
         {
-            float peak;
-            if (!TryGetMicrophoneLevel(out peak)) return;
+            float level;
+            if (!TryGetMicrophoneLevel(out level)) return;
 
             Color foregroundColor = settings.foregroundColor;
             Color backgroundColor = settings.backgroundColor;
@@ -292,7 +263,7 @@ namespace MicIcon
                 {
                     graphics.Clear(backgroundColor);
 
-                    measurementsPercents.Add(peak * 100 * settings.boost / 10);
+                    measurementsPercents.Add(level * 100 * settings.boost / 10);
 
                     if (measurementsPercents.Count > bitmap.Width / pointWidth)
                     {
