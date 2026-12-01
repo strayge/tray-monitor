@@ -34,39 +34,30 @@ namespace GpuIcon
         {
             float totalLoad = 0;
 
-            try
+            using (var searcher = new ManagementObjectSearcher(
+                "SELECT Name, UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine"))
+            using (var results = searcher.Get())
             {
-                using (var searcher = new ManagementObjectSearcher(
-                    "SELECT Name, UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine"))
-                using (var results = searcher.Get())
+                foreach (ManagementObject obj in results)
                 {
-                    foreach (ManagementObject obj in results)
+                    try
                     {
-                        try
-                        {
-                            string instanceName = obj["Name"]?.ToString() ?? "";
+                        string instanceName = obj["Name"]?.ToString() ?? "";
 
-                            if (instanceName.Contains("engtype_3D"))
+                        if (instanceName.Contains("engtype_3D"))
+                        {
+                            object utilValue = obj["UtilizationPercentage"];
+                            if (utilValue != null)
                             {
-                                object utilValue = obj["UtilizationPercentage"];
-                                if (utilValue != null)
-                                {
-                                    totalLoad += Convert.ToSingle(utilValue);
-                                }
+                                totalLoad += Convert.ToSingle(utilValue);
                             }
                         }
-                        finally
-                        {
-                            obj.Dispose();
-                        }
+                    }
+                    finally
+                    {
+                        obj.Dispose();
                     }
                 }
-            }
-            catch (ManagementException)
-            {
-            }
-            catch (Exception)
-            {
             }
             
             return Math.Min(totalLoad, 100);
@@ -81,7 +72,16 @@ namespace GpuIcon
                 {
                     return;
                 }
-                newValue = gpuUsageTask.GetAwaiter().GetResult();
+                try
+                {
+                    newValue = gpuUsageTask.GetAwaiter().GetResult();
+                }
+                catch (Exception error) when (IsCounterError(error) || error is ManagementException)
+                {
+                    gpuUsageTask = Task.Run(GetGpuUsage);
+                    ShowCounterUnavailable("GPU", error, settings.foregroundColor, settings.backgroundColor, settings.borderColor);
+                    return;
+                }
             }
             gpuUsageTask = Task.Run(GetGpuUsage);
 

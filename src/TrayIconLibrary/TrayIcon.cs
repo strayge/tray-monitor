@@ -89,6 +89,53 @@ namespace TrayIconLibrary
 
         private Timer updateIconTimer;
 
+        private string lastCounterError;
+
+        protected static bool IsCounterError(Exception error)
+        {
+            return error is InvalidOperationException
+                || error is ArgumentException
+                || error is System.ComponentModel.Win32Exception
+                || error is UnauthorizedAccessException
+                || error is System.Security.SecurityException
+                || error is System.Runtime.InteropServices.COMException;
+        }
+
+        protected void ShowCounterUnavailable(string metric, Exception error, Color foregroundColor, Color backgroundColor, Color borderColor)
+        {
+            if (error != null && error.ToString() != lastCounterError)
+            {
+                lastCounterError = error.ToString();
+                try
+                {
+                    string directory = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TrayMonitor");
+                    System.IO.Directory.CreateDirectory(directory);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(directory, metric + "-counter-error.log"),
+                        DateTime.Now.ToString("O") + Environment.NewLine + lastCounterError);
+                }
+                catch (Exception logError) when (logError is System.IO.IOException
+                    || logError is UnauthorizedAccessException || logError is System.Security.SecurityException)
+                {
+                    // Diagnostics must not turn a recoverable counter error into a crash.
+                }
+            }
+
+            int size = GetTrayIconsSize();
+            using (Bitmap bitmap = new Bitmap(size, size))
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            using (Pen borderPen = new Pen(borderColor, 1))
+            using (Brush brush = new SolidBrush(foregroundColor))
+            using (Font font = new Font("Segoe UI", size * 0.7f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                graphics.Clear(backgroundColor);
+                graphics.DrawString("?", font, brush, new RectangleF(0, 0, size, size), format);
+                graphics.DrawRectangle(borderPen, 0, 0, size - 1, size - 1);
+                string tooltip = metric + ": " + (error == null ? "Waiting for a counter sample" : error.Message);
+                ChangeIcon(bitmap, tooltip);
+            }
+        }
+
         protected int GetTrayIconsSize()
         {
             // get size for tray icons on current system (depends on DPI)

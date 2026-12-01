@@ -14,12 +14,11 @@ namespace NetIcon
         private CustomSettings settings;
         List<float> measurementsPercents = new List<float>();
         List<PerformanceCounter> counters = new List<PerformanceCounter>();
+        private bool countersInitialized;
 
         public CustomTrayIcon()
         {
             settings = CustomSettings.Instance;
-
-            UpdateNICList();
 
             // periodical check for new network interfaces
             Timer checkNICTimer = new Timer();
@@ -46,22 +45,48 @@ namespace NetIcon
 
         private void CheckNICList(object sender, EventArgs e)
         {
-            PerformanceCounterCategory pcg = new PerformanceCounterCategory("Network Adapter");
-            if (counters.Count != pcg.GetInstanceNames().Length)
+            if (!countersInitialized)
             {
-                UpdateNICList();
+                return;
             }
+
+            try
+            {
+                var pcg = new PerformanceCounterCategory("Network Adapter");
+                if (counters.Count != pcg.GetInstanceNames().Length)
+                {
+                    UpdateNICList();
+                    ShowCounterUnavailable("Network", null, settings.foregroundColor, settings.backgroundColor, settings.borderColor);
+                }
+            }
+            catch (Exception error) when (IsCounterError(error))
+            {
+                ResetCounters();
+                ShowCounterUnavailable("Network", error, settings.foregroundColor, settings.backgroundColor, settings.borderColor);
+            }
+        }
+
+        private void ResetCounters()
+        {
+            countersInitialized = false;
+            foreach (var counter in counters)
+            {
+                counter.Dispose();
+            }
+            counters.Clear();
         }
 
         private void UpdateNICList()
         {
-            counters.Clear();
-            PerformanceCounterCategory pcg = new PerformanceCounterCategory("Network Adapter");
+            ResetCounters();
+            var pcg = new PerformanceCounterCategory("Network Adapter");
             foreach (var networkInterface in pcg.GetInstanceNames())
             {
                 var counter = new PerformanceCounter("Network Adapter", "Bytes Total/sec", networkInterface);
                 counters.Add(counter);
+                counter.NextValue();
             }
+            countersInitialized = true;
         }
 
         public float GetNetworkLoad()
@@ -69,15 +94,7 @@ namespace NetIcon
             float totalBytes = 0;
             foreach (var counter in counters)
             {
-                try
-                {
-                    totalBytes += counter.NextValue();
-                }
-                catch (System.InvalidOperationException)
-                {
-                    // ignore disappeared network interfaces
-                }
-
+                totalBytes += counter.NextValue();
             }
             return totalBytes;
         }
@@ -87,6 +104,25 @@ namespace NetIcon
             Color foregroundColor = settings.foregroundColor;
             Color backgroundColor = settings.backgroundColor;
             Color borderColor = settings.borderColor;
+
+            float newValueMbit;
+            try
+            {
+                if (!countersInitialized)
+                {
+                    UpdateNICList();
+                    ShowCounterUnavailable("Network", null, foregroundColor, backgroundColor, borderColor);
+                    return;
+                }
+
+                newValueMbit = GetNetworkLoad() * 8 / 1024 / 1024;
+            }
+            catch (Exception error) when (IsCounterError(error))
+            {
+                ResetCounters();
+                ShowCounterUnavailable("Network", error, foregroundColor, backgroundColor, borderColor);
+                return;
+            }
 
             int pointWidth = WidthSingleMeasurement();
             long bandwidthMaxMbit = settings.maxBandwithBitPerSecond / 1024 / 1024;
@@ -98,7 +134,6 @@ namespace NetIcon
                 {
                     graphics.Clear(backgroundColor);
 
-                    float newValueMbit = GetNetworkLoad() * 8 / 1024 / 1024;
                     measurementsPercents.Add(100 * newValueMbit / bandwidthMaxMbit);
                     if (measurementsPercents.Count > bitmap.Width / pointWidth)
                     {

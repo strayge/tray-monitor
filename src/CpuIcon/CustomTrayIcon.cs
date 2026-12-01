@@ -21,7 +21,6 @@ namespace CpuIcon
         {
             settings = CustomSettings.Instance;
 
-            cpuCounter = new PerformanceCounter("Processor Information", "% Processor Time", "_Total");
             try
             {
                 cpuPerformanceCounter = new PerformanceCounter("Processor Information", "% Processor Performance", "_Total");
@@ -106,7 +105,25 @@ namespace CpuIcon
 
             int pointWidth = WidthSingleMeasurement();
 
-            float newValue = GetCpuUsage();
+            float newValue;
+            try
+            {
+                if (cpuCounter == null)
+                {
+                    cpuCounter = new PerformanceCounter("Processor Information", "% Processor Time", "_Total");
+                    cpuCounter.NextValue();
+                    ShowCounterUnavailable("CPU", null, foregroundColor, backgroundColor, borderColor);
+                    return;
+                }
+                newValue = GetCpuUsage();
+            }
+            catch (Exception error) when (IsCounterError(error))
+            {
+                cpuCounter?.Dispose();
+                cpuCounter = null;
+                ShowCounterUnavailable("CPU", error, foregroundColor, backgroundColor, borderColor);
+                return;
+            }
             int freq = GetCpuFreqMhz();
 
             bool isThrottling = false;
