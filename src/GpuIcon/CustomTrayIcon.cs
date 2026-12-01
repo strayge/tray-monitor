@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Drawing;
 using System.Diagnostics;
+using System.Management;
 using TrayIconLibrary;
 
 namespace GpuIcon
@@ -11,7 +12,6 @@ namespace GpuIcon
     class CustomTrayIcon: TrayIcon
     {
         private CustomSettings settings;
-        List<PerformanceCounter> gpuCounters = new List<PerformanceCounter>();
         List<float> measurements = new List<float>();
 
         public CustomTrayIcon()
@@ -20,56 +20,6 @@ namespace GpuIcon
 
             SetUpdateInterval(settings.updateInterval);
             EnableIcon();
-        }
-
-        private void RefreshGpuCounters()
-        {
-            HashSet<string> existingInstances = new HashSet<string>();
-            
-            foreach (var counter in gpuCounters)
-            {
-                existingInstances.Add(counter.InstanceName);
-            }
-
-            try
-            {
-                PerformanceCounterCategory category = new PerformanceCounterCategory("GPU Engine");
-                string[] instanceNames = category.GetInstanceNames();
-                HashSet<string> currentInstances = new HashSet<string>();
-                
-                foreach (string instanceName in instanceNames)
-                {
-                    if (instanceName.Contains("engtype_3D"))
-                    {
-                        currentInstances.Add(instanceName);
-                        
-                        if (!existingInstances.Contains(instanceName))
-                        {
-                            try
-                            {
-                                PerformanceCounter counter = new PerformanceCounter("GPU Engine", "Utilization Percentage", instanceName);
-                                counter.NextValue();
-                                gpuCounters.Add(counter);
-                            }
-                            catch
-                            {
-                            }
-                        }
-                    }
-                }
-                
-                for (int i = gpuCounters.Count - 1; i >= 0; i--)
-                {
-                    if (!currentInstances.Contains(gpuCounters[i].InstanceName))
-                    {
-                        gpuCounters[i].Dispose();
-                        gpuCounters.RemoveAt(i);
-                    }
-                }
-            }
-            catch
-            {
-            }
         }
 
         public override void ContextMenuSettings(object sender, EventArgs e)
@@ -81,21 +31,41 @@ namespace GpuIcon
 
         public float GetGpuUsage()
         {
-            if (gpuCounters.Count == 0)
-                return 0;
-
             float totalLoad = 0;
-            
-            foreach (var counter in gpuCounters)
+
+            try
             {
-                try
+                using (var searcher = new ManagementObjectSearcher(
+                    "SELECT Name, UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine"))
+                using (var results = searcher.Get())
                 {
-                    float value = counter.NextValue();
-                    totalLoad += value;
+                    foreach (ManagementObject obj in results)
+                    {
+                        try
+                        {
+                            string instanceName = obj["Name"]?.ToString() ?? "";
+
+                            if (instanceName.Contains("engtype_3D"))
+                            {
+                                object utilValue = obj["UtilizationPercentage"];
+                                if (utilValue != null)
+                                {
+                                    totalLoad += Convert.ToSingle(utilValue);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            obj.Dispose();
+                        }
+                    }
                 }
-                catch
-                {
-                }
+            }
+            catch (ManagementException)
+            {
+            }
+            catch (Exception)
+            {
             }
             
             return Math.Min(totalLoad, 100);
@@ -103,8 +73,6 @@ namespace GpuIcon
 
         public override void UpdateIconTick(object sender = null, EventArgs e = null)
         {
-            RefreshGpuCounters();
-
             Color foregroundColor = settings.foregroundColor;
             Color backgroundColor = settings.backgroundColor;
             Color borderColor = settings.borderColor;
