@@ -1,6 +1,7 @@
 ﻿using System;
+using System.ComponentModel;
 using System.Drawing;
-using System.Windows.Forms;
+using System.Runtime.InteropServices;
 using TrayIconLibrary;
 
 namespace BatteryIcon
@@ -8,6 +9,21 @@ namespace BatteryIcon
     class CustomTrayIcon: TrayIcon
     {
         private CustomSettings settings;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SystemPowerStatus
+        {
+            public byte ACLineStatus;
+            public byte BatteryFlag;
+            public byte BatteryLifePercent;
+            public byte SystemStatusFlag;
+            public int BatteryLifeTime;
+            public int BatteryFullLifeTime;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetSystemPowerStatus(out SystemPowerStatus powerStatus);
 
         public CustomTrayIcon()
         {
@@ -27,24 +43,49 @@ namespace BatteryIcon
 
         public override void UpdateIconTick(object sender = null, EventArgs e = null)
         {
-            PowerStatus powerStatus = SystemInformation.PowerStatus;
+            SystemPowerStatus powerStatus;
+            if (!GetSystemPowerStatus(out powerStatus))
+            {
+                int error = Marshal.GetLastWin32Error();
+                ShowCounterUnavailable("Battery", new Win32Exception(error), settings.foregroundColor, settings.backgroundColor, settings.borderColor);
+                return;
+            }
 
-            string batteryPercentage = (powerStatus.BatteryLifePercent * 100).ToString();
-            bool isCharging = powerStatus.BatteryChargeStatus.HasFlag(BatteryChargeStatus.Charging);
-            bool isConnected = powerStatus.PowerLineStatus.HasFlag(PowerLineStatus.Online);
+            // The unknown sentinel includes the no-battery bit, so check it first.
+            if (powerStatus.BatteryFlag == 255)
+            {
+                ShowCounterUnavailable("Battery", null, settings.foregroundColor, settings.backgroundColor, settings.borderColor, "Battery status unavailable");
+                return;
+            }
+
+            if ((powerStatus.BatteryFlag & 128) != 0)
+            {
+                ShowCounterUnavailable("Battery", null, settings.foregroundColor, settings.backgroundColor, settings.borderColor, "No battery installed");
+                return;
+            }
+
+            if (powerStatus.BatteryLifePercent > 100)
+            {
+                ShowCounterUnavailable("Battery", null, settings.foregroundColor, settings.backgroundColor, settings.borderColor, "Battery percentage unavailable");
+                return;
+            }
+
+            string batteryPercentage = powerStatus.BatteryLifePercent.ToString();
+            bool isCharging = (powerStatus.BatteryFlag & 8) != 0;
+            bool isConnected = powerStatus.ACLineStatus == 1;
 
             string tooltip;
-            if (powerStatus.BatteryLifeRemaining != -1)
+            if (powerStatus.BatteryLifeTime != -1)
             {
-                if (powerStatus.BatteryLifeRemaining > 3600)
+                if (powerStatus.BatteryLifeTime > 3600)
                 {
-                    int hours = powerStatus.BatteryLifeRemaining / 3600;
-                    int minutes = powerStatus.BatteryLifeRemaining % 3600 / 60;
+                    int hours = powerStatus.BatteryLifeTime / 3600;
+                    int minutes = powerStatus.BatteryLifeTime % 3600 / 60;
                     tooltip = String.Format("{0} hr {1} min ({2}%) remaining", hours, minutes, batteryPercentage);
                 }
                 else
                 {
-                    int minutes = powerStatus.BatteryLifeRemaining / 60;
+                    int minutes = powerStatus.BatteryLifeTime / 60;
                     tooltip = String.Format("{0} min ({1}%) remaining", minutes, batteryPercentage);
                 }
             }

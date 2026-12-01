@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -30,7 +31,7 @@ namespace RamIcon
             UpdateIconTick();
         }
 
-        private bool GetRamLoad(out float load, out float available, out float total)
+        private bool GetRamLoad(out float load, out float available, out float total, out Win32Exception error)
         {
             MEMORYSTATUSEX memoryStatus = new MEMORYSTATUSEX();
             memoryStatus.dwLength = (int)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
@@ -40,8 +41,10 @@ namespace RamIcon
                 load = memoryStatus.dwMemoryLoad;
                 available = memoryStatus.ullAvailPhys;
                 total = memoryStatus.ullTotalPhys;
+                error = null;
                 return true;
             }
+            error = new Win32Exception(Marshal.GetLastWin32Error());
             load = available = total = 0;
             return false;
         }
@@ -52,6 +55,14 @@ namespace RamIcon
             Color backgroundColor = settings.backgroundColor;
             Color borderColor = settings.borderColor;
 
+            float memLoad, memAvailable, memTotal;
+            Win32Exception error;
+            if (!GetRamLoad(out memLoad, out memAvailable, out memTotal, out error))
+            {
+                ShowCounterUnavailable("RAM", error, foregroundColor, backgroundColor, borderColor);
+                return;
+            }
+
             int pointWidth = WidthSingleMeasurement();
 
             int iconSize = GetTrayIconsSize();
@@ -61,8 +72,6 @@ namespace RamIcon
                 {
                     graphics.Clear(backgroundColor);
 
-                    float memLoad, memAvailable, memTotal;
-                    GetRamLoad(out memLoad, out memAvailable, out memTotal);
                     measurents.Add(memLoad);
                     if (measurents.Count > bitmap.Width / pointWidth)
                     {
@@ -90,7 +99,12 @@ namespace RamIcon
         public override void IconHovered()
         {
             float memLoad, memAvailable, memTotal;
-            GetRamLoad(out memLoad, out memAvailable, out memTotal);
+            Win32Exception error;
+            if (!GetRamLoad(out memLoad, out memAvailable, out memTotal, out error))
+            {
+                ShowCounterUnavailable("RAM", error, settings.foregroundColor, settings.backgroundColor, settings.borderColor);
+                return;
+            }
 
             string tooltip = String.Format("RAM:\n{1:F1} / {2:F1} GB ({0:F0}%)", memLoad, (memTotal - memAvailable) / 1073741824, memTotal / 1073741824);
             SetTooltip(tooltip);

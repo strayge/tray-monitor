@@ -101,7 +101,7 @@ namespace TrayIconLibrary
                 || error is System.Runtime.InteropServices.COMException;
         }
 
-        protected void ShowCounterUnavailable(string metric, Exception error, Color foregroundColor, Color backgroundColor, Color borderColor)
+        protected void ShowCounterUnavailable(string metric, Exception error, Color foregroundColor, Color backgroundColor, Color borderColor, string status = null)
         {
             if (error != null && error.ToString() != lastCounterError)
             {
@@ -131,7 +131,7 @@ namespace TrayIconLibrary
                 graphics.Clear(backgroundColor);
                 graphics.DrawString("?", font, brush, new RectangleF(0, 0, size, size), format);
                 graphics.DrawRectangle(borderPen, 0, 0, size - 1, size - 1);
-                string tooltip = metric + ": " + (error == null ? "Waiting for a counter sample" : error.Message);
+                string tooltip = metric + ": " + (error == null ? status ?? "Waiting for a counter sample" : error.Message);
                 ChangeIcon(bitmap, tooltip);
             }
         }
