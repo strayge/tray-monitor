@@ -54,10 +54,16 @@ namespace CpuIcon
         {
             try
             {
-                var searcher = new ManagementObjectSearcher("root\\CIMV2", "SELECT MaxClockSpeed FROM Win32_Processor");
-                foreach (ManagementObject item in searcher.Get())
+                using (var searcher = new ManagementObjectSearcher("root\\CIMV2", "SELECT MaxClockSpeed FROM Win32_Processor"))
+                using (var results = searcher.Get())
                 {
-                    return Convert.ToInt32(item["MaxClockSpeed"]);
+                    foreach (ManagementObject item in results)
+                    {
+                        using (item)
+                        {
+                            return Convert.ToInt32(item["MaxClockSpeed"]);
+                        }
+                    }
                 }
             }
             catch (Exception)
