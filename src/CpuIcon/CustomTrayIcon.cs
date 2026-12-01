@@ -21,7 +21,7 @@ namespace CpuIcon
         {
             settings = CustomSettings.Instance;
 
-            cpuCounter = new PerformanceCounter("Processor Information", "% Processor Utility", "_Total");
+            cpuCounter = new PerformanceCounter("Processor Information", "% Processor Time", "_Total");
             try
             {
                 cpuPerformanceCounter = new PerformanceCounter("Processor Information", "% Processor Performance", "_Total");
