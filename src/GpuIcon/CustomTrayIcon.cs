@@ -13,6 +13,7 @@ namespace GpuIcon
     {
         private CustomSettings settings;
         List<float> measurements = new List<float>();
+        private Task<float> gpuUsageTask;
 
         public CustomTrayIcon()
         {
@@ -73,13 +74,22 @@ namespace GpuIcon
 
         public override void UpdateIconTick(object sender = null, EventArgs e = null)
         {
+            float? newValue = null;
+            if (gpuUsageTask != null)
+            {
+                if (!gpuUsageTask.IsCompleted)
+                {
+                    return;
+                }
+                newValue = gpuUsageTask.GetAwaiter().GetResult();
+            }
+            gpuUsageTask = Task.Run(GetGpuUsage);
+
             Color foregroundColor = settings.foregroundColor;
             Color backgroundColor = settings.backgroundColor;
             Color borderColor = settings.borderColor;
 
             int pointWidth = WidthSingleMeasurement();
-
-            float newValue = GetGpuUsage();
 
             int iconSize = GetTrayIconsSize();
             using (Bitmap bitmap = new Bitmap(iconSize, iconSize))
@@ -88,7 +98,10 @@ namespace GpuIcon
                 {
                     graphics.Clear(backgroundColor);
 
-                    measurements.Add(newValue);
+                    if (newValue.HasValue)
+                    {
+                        measurements.Add(newValue.Value);
+                    }
                     if (measurements.Count > (bitmap.Width / pointWidth))
                     {
                         measurements.RemoveAt(0);
@@ -106,7 +119,9 @@ namespace GpuIcon
                     graphics.DrawRectangle(new Pen(borderColor, borderWidth), 0, 0, (int)bitmap.Width - borderWidth, (int)bitmap.Height - borderWidth);
 
                     graphics.Save();
-                    string tooltip = String.Format("GPU: {0:F0}%\nAvg: {1:F0}%", newValue, measurements.Count > 0 ? measurements.Average() : 0);
+                    string tooltip = newValue.HasValue
+                        ? String.Format("GPU: {0:F0}%\nAvg: {1:F0}%", newValue.Value, measurements.Average())
+                        : "GPU: Measuring...";
                     ChangeIcon(bitmap, tooltip);
                 }
             }
