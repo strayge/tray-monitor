@@ -92,9 +92,12 @@ namespace GpuIcon
             int pointWidth = WidthSingleMeasurement();
 
             int iconSize = GetTrayIconsSize();
+            int borderWidth = 1;
             using (Bitmap bitmap = new Bitmap(iconSize, iconSize))
             {
                 using (Graphics graphics = Graphics.FromImage(bitmap))
+                using (Pen foregroundPen = new Pen(foregroundColor, pointWidth))
+                using (Pen borderPen = new Pen(borderColor, borderWidth))
                 {
                     graphics.Clear(backgroundColor);
 
@@ -112,11 +115,10 @@ namespace GpuIcon
                         float value = measurements[i];
                         var pos = bitmap.Width - (measurements.Count - 1 - i) * pointWidth;
 
-                        graphics.DrawLine(new Pen(foregroundColor, pointWidth), pos, bitmap.Height, pos, bitmap.Height - bitmap.Height * value / 100);
+                        graphics.DrawLine(foregroundPen, pos, bitmap.Height, pos, bitmap.Height - bitmap.Height * value / 100);
                     }
 
-                    int borderWidth = 1;
-                    graphics.DrawRectangle(new Pen(borderColor, borderWidth), 0, 0, (int)bitmap.Width - borderWidth, (int)bitmap.Height - borderWidth);
+                    graphics.DrawRectangle(borderPen, 0, 0, (int)bitmap.Width - borderWidth, (int)bitmap.Height - borderWidth);
 
                     graphics.Save();
                     string tooltip = newValue.HasValue

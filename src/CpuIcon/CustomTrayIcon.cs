@@ -116,9 +116,13 @@ namespace CpuIcon
             }
 
             int iconSize = GetTrayIconsSize();
+            int borderWidth = 1;
             using (Bitmap bitmap = new Bitmap(iconSize, iconSize))
             {
                 using (Graphics graphics = Graphics.FromImage(bitmap))
+                using (Pen foregroundPen = new Pen(foregroundColor, pointWidth))
+                using (Pen throttlingPen = new Pen(foregroundThrottliingColor, pointWidth))
+                using (Pen borderPen = new Pen(borderColor, borderWidth))
                 {
                     graphics.Clear(backgroundColor);
 
@@ -135,16 +139,11 @@ namespace CpuIcon
                         bool wasThrottling = measurents[i].Item2;
                         var pos = bitmap.Width - (measurents.Count - 1 - i) * pointWidth;
 
-                        Color color = foregroundColor;
-                        if (wasThrottling)
-                        {
-                            color = foregroundThrottliingColor;
-                        }
-                        graphics.DrawLine(new Pen(color, pointWidth), pos, bitmap.Height, pos, bitmap.Height - bitmap.Height * value / 100);
+                        Pen pen = wasThrottling ? throttlingPen : foregroundPen;
+                        graphics.DrawLine(pen, pos, bitmap.Height, pos, bitmap.Height - bitmap.Height * value / 100);
                     }
 
-                    int borderWidth = 1;
-                    graphics.DrawRectangle(new Pen(borderColor, borderWidth), 0, 0, (int)bitmap.Width - borderWidth, (int)bitmap.Height - borderWidth);
+                    graphics.DrawRectangle(borderPen, 0, 0, (int)bitmap.Width - borderWidth, (int)bitmap.Height - borderWidth);
 
                     graphics.Save();
                     string tooltip = String.Format("CPU: {0:F0}%\nAvg: {1:F0}%", newValue, measurents.Average(x => x.Item1));
