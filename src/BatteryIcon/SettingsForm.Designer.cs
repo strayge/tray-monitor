@@ -85,7 +85,6 @@
             // 
             // batteryFontDialog
             // 
-            this.batteryFontDialog.AllowScriptChange = false;
             this.batteryFontDialog.ShowEffects = false;
             // 
             // buttonOk
