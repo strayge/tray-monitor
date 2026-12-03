@@ -105,7 +105,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INSTALLER_PATH: ${{ steps.package.outputs.installer }}
         run: |
-          $releases = @(gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases" --jq 'add' | ConvertFrom-Json)
+          $releases = @(gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases" | ConvertFrom-Json | ForEach-Object { $_ })
           if ($LASTEXITCODE -ne 0) { throw 'Could not list releases; refusing to create a draft.' }
           if ($releases.tag_name -ccontains $env:GITHUB_REF_NAME) { throw "A release already exists for $env:GITHUB_REF_NAME; no assets were replaced." }
           $previous = $releases | Where-Object { -not $_.draft } | Sort-Object published_at -Descending | Select-Object -First 1
