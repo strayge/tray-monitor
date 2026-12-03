@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2025
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Validate release tag
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw "Expected a vX.Y.Z tag, got '$env:GITHUB_REF_NAME'."
+          }
+
+      - name: Check out event commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Visual Studio MSBuild
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+
+      - name: Build six desktop apps
+        run: |
+          foreach ($app in 'BatteryIcon', 'CpuIcon', 'DiskIcon', 'GpuIcon', 'NetIcon', 'RamIcon') {
+            & msbuild "src/$app/$app.csproj" /p:Configuration=Release /p:Platform=AnyCPU /nologo
+            if ($LASTEXITCODE -ne 0) { throw "MSBuild failed for $app (exit $LASTEXITCODE)." }
+          }
+
+      - name: Validate versions and package
+        id: package
+        run: |
+          $expected = [version]($env:GITHUB_REF_NAME.Substring(1) + '.0')
+          $config = Get-Content setup/config.iss -Raw
+          $definitions = [regex]::Matches($config, '(?m)^#define MyAppVersion "([^"]+)"\r?$')
+          if ($definitions.Count -ne 1) { throw 'Expected exactly one MyAppVersion in setup/config.iss.' }
+          $installerVersion = $definitions[0].Groups[1].Value
+          $versions = [ordered]@{ 'setup/config.iss MyAppVersion' = $installerVersion }
+          $apps = 'BatteryIcon', 'CpuIcon', 'DiskIcon', 'GpuIcon', 'NetIcon', 'RamIcon'
+          foreach ($app in $apps) {
+            $path = (Resolve-Path "bin/Release/$app.exe").Path
+            $versions["$app AssemblyVersion"] = [Reflection.AssemblyName]::GetAssemblyName($path).Version.ToString()
+            $versions["$app FileVersion"] = [Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileVersion
+          }
+          foreach ($entry in $versions.GetEnumerator()) {
+            $value = $entry.Value
+            if ($value -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:\.0)?$') {
+              throw "$($entry.Key): invalid numeric version '$value'; expected $expected (zero or omitted revision)."
+            }
+            $normalized = if (($value -split '\.').Count -eq 3) { [version]"$value.0" } else { [version]$value }
+            if ($normalized -ne $expected) { throw "$($entry.Key): version $value does not match tag $env:GITHUB_REF_NAME." }
+          }
+
+          Push-Location setup
+          try {
+            & .\build_portable.bat
+            if ($LASTEXITCODE -ne 0) { throw "Portable packaging failed (exit $LASTEXITCODE)." }
+            & .\build_setup.bat
+            if ($LASTEXITCODE -ne 0) { throw "Installer packaging failed (exit $LASTEXITCODE)." }
+          } finally {
+            Pop-Location
+          }
+
+          $zipPath = 'bin/Release/tray_monitor_binaries.zip'
+          $installerPath = "bin/Release/tray_monitor_$installerVersion.exe"
+          if (-not (Test-Path $installerPath -PathType Leaf)) { throw "Missing installer: $installerPath" }
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath).Path)
+          try {
+            $expectedEntries = @($apps | ForEach-Object { "$_.exe" } | Sort-Object)
+            $actualEntries = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+            if ($actualEntries.Count -ne 6 -or (Compare-Object $expectedEntries $actualEntries -CaseSensitive)) {
+              throw "ZIP must contain exactly the six shipped executables; found: $($actualEntries -join ', ')"
+            }
+          } finally {
+            $zip.Dispose()
+          }
+          "installer=$installerPath" >> $env:GITHUB_OUTPUT
+
+      - name: Attest final release assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            bin/Release/tray_monitor_binaries.zip
+            ${{ steps.package.outputs.installer }}
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSTALLER_PATH: ${{ steps.package.outputs.installer }}
+        run: |
+          $releases = @(gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases" --jq 'add' | ConvertFrom-Json)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list releases; refusing to create a draft.' }
+          if ($releases.tag_name -ccontains $env:GITHUB_REF_NAME) { throw "A release already exists for $env:GITHUB_REF_NAME; no assets were replaced." }
+          $previous = $releases | Where-Object { -not $_.draft } | Sort-Object published_at -Descending | Select-Object -First 1
+          $range = if ($previous) { "refs/tags/$($previous.tag_name)..HEAD" } else { 'HEAD' }
+          $commits = @(git log --reverse --format='- %s' $range --)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not collect commit subjects; refusing to create a draft.' }
+          $notes = "Source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/commit/$env:GITHUB_SHA`nBuild: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID`n`n## Changes`n`n$($commits -join "`n")"
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $notes | Set-Content $notesPath -Encoding utf8
+          & gh release create $env:GITHUB_REF_NAME 'bin/Release/tray_monitor_binaries.zip' $env:INSTALLER_PATH --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title $env:GITHUB_REF_NAME --notes-file $notesPath
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Draft creation or asset upload failed. A partial draft may remain; inspect and remove it manually before retrying. No automatic cleanup was attempted.'
+          }
